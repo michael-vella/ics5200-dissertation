@@ -68,7 +68,9 @@ class FewShotNetwork(nn.Module, ABC):
     """Model interface for the shared episodic training and evaluation loop."""
 
     experiment_name: str
-    default_episodes: int
+    default_episodes= 10000
+    default_learning_rate = 0.001
+    default_lr_patience = 200
     round_type = RoundEntry
 
     def __init__(self, encoder: nn.Module, embedding_size: int, n_support: int):
@@ -88,6 +90,39 @@ class FewShotNetwork(nn.Module, ABC):
         chunk_size: int | None = None,
     ) -> EpisodeResult:
         """Score an episode, including a differentiable loss during training."""
+
+
+def attention_read(keys: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
+    # Vella's cos() uses one denominator for both complete matrices.
+    scale = keys.norm() * memory.norm() + torch.finfo(torch.float32).eps
+    weights = F.softmax((keys @ memory.T) / scale, dim=-1)
+    return weights @ memory
+
+
+class SupportEmbedding(nn.Module):
+    """Support branch of Vella's residual LSTM, shared by Matching and Relation Nets."""
+
+    def __init__(self, n_support: int, n_feat: int = 128, max_depth: int = 3):
+        super().__init__()
+        self.max_depth = max_depth
+        self.support_lstm = nn.LSTMCell(2 * n_feat, n_feat)
+        self.q_init = nn.Parameter(torch.zeros(n_support, n_feat))
+        self.support_states_init_h = nn.Parameter(torch.zeros(n_support, n_feat))
+        self.support_states_init_c = nn.Parameter(torch.zeros(n_support, n_feat))
+
+    def forward(self, support: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        memories = []
+        memory = support
+        q = self.q_init
+        # The notebook reuses the initial cell states at every depth.
+        state = (self.support_states_init_h, self.support_states_init_c)
+        for _ in range(self.max_depth):
+            read = attention_read(memory + q, support)
+            q, _ = self.support_lstm(torch.cat((q, read), dim=1), state)
+            # Matching uses the memory from before this update for its query read.
+            memories.append(memory)
+            memory = read
+        return support + q, memories
 
 
 class SummaryRow(TypedDict):
@@ -729,7 +764,7 @@ def run_experiment(network: type[FewShotNetwork]) -> None:
     parser.add_argument(
         "--learning_rate",
         type=float,
-        default=0.001,
+        default=network.default_learning_rate,
         help="Initial learning rate of the Adam optimiser.",
     )
     parser.add_argument(
@@ -741,7 +776,7 @@ def run_experiment(network: type[FewShotNetwork]) -> None:
     parser.add_argument(
         "--lr_patience",
         type=int,
-        default=200,
+        default=network.default_lr_patience,
         help="Number of episodes without improvement before the learning rate is reduced.",
     )
     parser.add_argument(

@@ -4,50 +4,28 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from few_shot import EpisodeResult, FewShotNetwork, run_experiment
+from few_shot import EpisodeResult, FewShotNetwork, SupportEmbedding, attention_read, run_experiment
 
 
-def attention_read(keys: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
-    # Vella's cos() uses one denominator for both complete matrices.
-    scale = keys.norm() * memory.norm() + torch.finfo(torch.float32).eps
-    weights = F.softmax((keys @ memory.T) / scale, dim=-1)
-    return weights @ memory
-
-
-class ResiLSTMEmbedding(nn.Module):
+class ResiLSTMEmbedding(SupportEmbedding):
     """Refine support and query embeddings with three residual attention steps."""
 
     def __init__(self, n_support: int, n_feat: int = 128, max_depth: int = 3):
-        super().__init__()
-        self.max_depth = max_depth
-        self.support_lstm = nn.LSTMCell(2 * n_feat, n_feat)
-        self.q_init = nn.Parameter(torch.zeros(n_support, n_feat))
-        self.support_states_init_h = nn.Parameter(torch.zeros(n_support, n_feat))
-        self.support_states_init_c = nn.Parameter(torch.zeros(n_support, n_feat))
+        super().__init__(n_support, n_feat, max_depth)
         self.query_lstm = nn.LSTMCell(2 * n_feat, n_feat)
 
     def forward(self, support: torch.Tensor, query: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        memory = support
-        q = self.q_init
+        support, memories = super().forward(support)
         p = torch.zeros_like(query)
-        support_state = (self.support_states_init_h, self.support_states_init_c)
         query_state = (p, p)
-
-        # The notebook reuses the initial cell states at every depth. Only
-        # q, p and the support read are fed forward into the next step.
-        for _ in range(self.max_depth):
-            support_read = attention_read(memory + q, support)
+        for memory in memories:
             query_read = attention_read(query + p, memory)
-            q, _ = self.support_lstm(torch.cat((q, support_read), dim=1), support_state)
             p, _ = self.query_lstm(torch.cat((p, query_read), dim=1), query_state)
-            memory = support_read
-
-        return support + q, query + p
+        return support, query + p
 
 
 class MatchingNetwork(FewShotNetwork):
     experiment_name = "matching_network"
-    default_episodes = 5000
 
     def __init__(self, encoder: nn.Module, embedding_size: int, n_support: int):
         super().__init__(encoder, embedding_size, n_support)
