@@ -4,24 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from few_shot import EpisodeResult, FewShotNetwork, SupportEmbedding, attention_read, run_experiment
-
-
-class ResiLSTMEmbedding(SupportEmbedding):
-    """Refine support and query embeddings with three residual attention steps."""
-
-    def __init__(self, n_support: int, n_feat: int = 128, max_depth: int = 3):
-        super().__init__(n_support, n_feat, max_depth)
-        self.query_lstm = nn.LSTMCell(2 * n_feat, n_feat)
-
-    def forward(self, support: torch.Tensor, query: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        support, memories = super().forward(support)
-        p = torch.zeros_like(query)
-        query_state = (p, p)
-        for memory in memories:
-            query_read = attention_read(query + p, memory)
-            p, _ = self.query_lstm(torch.cat((p, query_read), dim=1), query_state)
-        return support, query + p
+from few_shot import EpisodeResult, FewShotNetwork, ResiLSTMEmbedding, run_experiment
 
 
 class MatchingNetwork(FewShotNetwork):

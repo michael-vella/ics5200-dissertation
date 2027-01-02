@@ -100,7 +100,7 @@ def attention_read(keys: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
 
 
 class SupportEmbedding(nn.Module):
-    """Support branch of Vella's residual LSTM, shared by Matching and Relation Nets."""
+    """Support branch of Vella's residual LSTM, shared by Matching, Prototypical and Relation Nets."""
 
     def __init__(self, n_support: int, n_feat: int = 128, max_depth: int = 3):
         super().__init__()
@@ -123,6 +123,23 @@ class SupportEmbedding(nn.Module):
             memories.append(memory)
             memory = read
         return support + q, memories
+
+
+class ResiLSTMEmbedding(SupportEmbedding):
+    """Refine support and query embeddings with three residual attention steps."""
+
+    def __init__(self, n_support: int, n_feat: int = 128, max_depth: int = 3):
+        super().__init__(n_support, n_feat, max_depth)
+        self.query_lstm = nn.LSTMCell(2 * n_feat, n_feat)
+
+    def forward(self, support: torch.Tensor, query: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        support, memories = super().forward(support)
+        p = torch.zeros_like(query)
+        query_state = (p, p)
+        for memory in memories:
+            query_read = attention_read(query + p, memory)
+            p, _ = self.query_lstm(torch.cat((p, query_read), dim=1), query_state)
+        return support, query + p
 
 
 class SummaryRow(TypedDict):
